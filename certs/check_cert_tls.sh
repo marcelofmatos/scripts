@@ -19,6 +19,7 @@
 # Exemplos de uso:
 #   ./check_cert_tls.sh exemplo.com
 #   ./check_cert_tls.sh exemplo.com:8443 outro.exemplo.com
+#   ./check_cert_tls.sh incomplete-chain.badssl.com
 #   HOST=exemplo.com PORT=443 SNI=exemplo.com ./check_cert_tls.sh
 #   curl -sSL https://raw.githubusercontent.com/marcelofmatos/scripts/main/certs/check_cert_tls.sh | HOST=exemplo.com:8443 bash
 set -u
