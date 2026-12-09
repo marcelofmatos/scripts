@@ -40,7 +40,7 @@ fi
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 # flags de falha (para direcionar a sugestao)
-F_NOSAN=0; F_SANHOST=0; F_SHA1=0; F_WEAKKEY=0; F_EXPIRED=0; F_INCOMPLETE=0; F_CHAINORDER=0
+F_NOSAN=0; F_SANHOST=0; F_SHA1=0; F_WEAKKEY=0; F_EXPIRED=0; F_NOTYET=0; F_INCOMPLETE=0; F_CHAINORDER=0
 FAIL=0
 
 echo "== Alvo: $HOST:$PORT  (SNI: $SNI) =="
@@ -49,7 +49,7 @@ if ! echo | timeout 15 openssl s_client -connect "$HOST:$PORT" -servername "$SNI
   echo "[ERRO] nao conectou em $HOST:$PORT"; sed -n '1,5p' "$TMP/err"; exit 2
 fi
 awk 'BEGIN{n=0} /-----BEGIN CERTIFICATE-----/{n++} {print > "'"$TMP"'/c" n ".pem"}' "$TMP/raw"
-NCERTS=$(ls "$TMP"/c*.pem 2>/dev/null | grep -c . )
+NCERTS=$(grep -c -- '-----BEGIN CERTIFICATE-----' "$TMP/raw")
 LEAF="$TMP/c1.pem"
 [ -s "$LEAF" ] || { echo "[ERRO] servidor nao enviou certificado"; exit 2; }
 echo "Certificados enviados pelo servidor: $NCERTS"
@@ -88,8 +88,13 @@ case "$KEYALG" in
   *rsa*|*RSA*) if [ -n "$KEYBITS" ] && [ "$KEYBITS" -lt 2048 ] 2>/dev/null; then echo "X Chave RSA ${KEYBITS}b < 2048"; F_WEAKKEY=1; FAIL=1; else echo "OK Chave RSA ${KEYBITS}b"; fi;;
   *)          echo "OK Chave $KEYALG ${KEYBITS}b";;
 esac
-END_EPOCH=$(date -d "$NOTAFTER" +%s 2>/dev/null); NOW=$(date +%s)
-if [ -n "$END_EPOCH" ] && [ "$END_EPOCH" -lt "$NOW" ]; then echo "X EXPIRADO em $NOTAFTER"; F_EXPIRED=1; FAIL=1; else echo "OK Dentro da validade"; fi
+# o proprio openssl compara as datas (date -d nao existe no busybox/macOS)
+START_ISO=$(openssl x509 -in "$LEAF" -noout -dateopt iso_8601 -startdate 2>/dev/null | sed 's/notBefore=//')
+NOW_ISO=$(date -u '+%Y-%m-%d %H:%M:%SZ')
+if ! openssl x509 -in "$LEAF" -noout -checkend 0 >/dev/null; then echo "X EXPIRADO em $NOTAFTER"; F_EXPIRED=1; FAIL=1
+elif [ -z "$START_ISO" ]; then echo "? Inicio da validade nao verificado (openssl sem -dateopt); nao expirado"
+elif [[ "$START_ISO" > "$NOW_ISO" ]]; then echo "X AINDA NAO VALIDO - comeca em $NOTBEFORE"; F_NOTYET=1; FAIL=1
+else echo "OK Dentro da validade"; fi
 
 echo; echo "---- Cadeia servida ----"
 if [ "$NCERTS" -le 1 ]; then
@@ -117,13 +122,14 @@ if [ "$FAIL" != 0 ]; then
   echo "========================================"
 
   # problemas do PROPRIO certificado (reemissao - independe do servidor)
-  if [ "$F_NOSAN" = 1 ] || [ "$F_SANHOST" = 1 ] || [ "$F_SHA1" = 1 ] || [ "$F_WEAKKEY" = 1 ] || [ "$F_EXPIRED" = 1 ]; then
+  if [ "$F_NOSAN" = 1 ] || [ "$F_SANHOST" = 1 ] || [ "$F_SHA1" = 1 ] || [ "$F_WEAKKEY" = 1 ] || [ "$F_EXPIRED" = 1 ] || [ "$F_NOTYET" = 1 ]; then
     echo "[Certificado] precisa REEMITIR (nao e config de servidor):"
     [ "$F_NOSAN" = 1 ]   && echo "  - Gerar CSR COM subjectAltName (SAN) incluindo $SNI. O CN sozinho nao basta."
     [ "$F_SANHOST" = 1 ] && echo "  - Reemitir incluindo '$SNI' no SAN (ou usar o host que esta no SAN)."
     [ "$F_SHA1" = 1 ]    && echo "  - Reemitir com assinatura SHA-256 (nunca SHA-1)."
     [ "$F_WEAKKEY" = 1 ] && echo "  - Gerar nova chave RSA >= 2048 (ou ECDSA P-256) e reemitir."
     [ "$F_EXPIRED" = 1 ] && echo "  - Renovar: expirou em $NOTAFTER."
+    [ "$F_NOTYET" = 1 ]  && echo "  - Validade so comeca em $NOTBEFORE: conferir relogio do servidor/da CA ou reemitir."
     echo "  CSR com SAN (exemplo):"
     echo "    openssl req -new -newkey rsa:2048 -nodes -keyout $SNI.key -out $SNI.csr \\"
     echo "      -subj \"/CN=$SNI\" -addext \"subjectAltName=DNS:$SNI\""
